@@ -7,7 +7,7 @@ export function LangSwitch() {
   return (
     <label className="lang-switch" title={t("toolbar.language")}>
       <Icon name="globe" />
-      <select value={i18n.language} onChange={(e) => setLanguage(e.target.value)}>
+      <select aria-label={t("toolbar.language")} value={i18n.resolvedLanguage} onChange={(e) => setLanguage(e.target.value)}>
         {LANGUAGES.map((l) => (
           <option key={l.code} value={l.code}>{l.label}</option>
         ))}

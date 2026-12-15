@@ -128,12 +128,18 @@ function CodeTab() {
   };
   const build = async () => {
     setBusy("build"); setErr(null); setOut(null);
-    try { setOut(await api.tool<BuildOut>("compile_controller", { board })); } catch (e) { setErr(errText(e)); } finally { setBusy(null); }
+    try {
+      await st().requireSavedProject();
+      setOut(await api.tool<BuildOut>("compile_controller", { board }));
+    } catch (e) { setErr(errText(e)); } finally { setBusy(null); }
   };
   const flash = async () => {
     if (!port) return;
     setBusy("flash"); setErr(null); setOut(null);
-    try { setOut(await api.tool<BuildOut>("flash_controller", { board, port, confirm: true })); } catch (e) { setErr(errText(e)); } finally { setBusy(null); }
+    try {
+      await st().requireSavedProject();
+      setOut(await api.tool<BuildOut>("flash_controller", { board, port, confirm: true }));
+    } catch (e) { setErr(errText(e)); } finally { setBusy(null); }
   };
   const folder = file ? `${useStore.getState().folder}/controller/${board}` : null;
   const needsCli = info?.language === "arduino" && tc !== null && !tc.arduino_cli;
@@ -265,8 +271,8 @@ function SamplesTab({ onDone }: { onDone: () => void }) {
     setBusy(s.id); setErr(null);
     try {
       const st = useStore.getState();
-      await st.flushSave();
-      const d = st.project!.display;
+      await st.requireSavedProject();
+      const d = useStore.getState().project!.display;
       await api.tool("create_controller_sample", { sample: s.id, board, folder, width: d.width, height: d.height });
       await st.openProject(folder);
       onDone();

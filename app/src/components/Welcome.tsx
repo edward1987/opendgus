@@ -120,7 +120,10 @@ export function Welcome() {
   );
 }
 
-const slug = (s: string) => s.trim().replace(/[^A-Za-z0-9_\- ]+/g, "").replace(/\s+/g, "_") || "project";
+function slug(name: string) {
+  const folder = name.trim().replace(/[^\p{L}\p{M}\p{N}_ -]+/gu, "").replace(/\s+/g, "_") || "project";
+  return /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$/i.test(folder) ? `_${folder}` : folder;
+}
 
 function NewProjectWizard({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
@@ -276,8 +279,8 @@ function NewProjectWizard({ onClose }: { onClose: () => void }) {
           {catalog.templates.map((tp) => (
             <button key={tp.id} className={`template-card ${template === tp.id ? "selected" : ""}`} onClick={() => setTemplate(tp.id)}>
               <TemplateThumb id={tp.id} w={W} h={H} url={api ? api.templateUrl(tp.id, W, H, Math.min(1, 480 / W, 260 / H)) : null} />
-              <div className="template-title">{tp.title}</div>
-              <div className="template-desc">{tp.description}</div>
+              <div className="template-title">{t(`templates.${tp.id}.title`, { defaultValue: tp.title })}</div>
+              <div className="template-desc">{t(`templates.${tp.id}.desc`, { defaultValue: tp.description })}</div>
             </button>
           ))}
         </div>

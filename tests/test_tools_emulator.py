@@ -1,3 +1,4 @@
+from opendgus.model import Page
 from opendgus.tools import core as T
 
 
@@ -16,3 +17,18 @@ def test_emulator_tools_drive_the_built_project(tmp_path):
     assert T.emulator_state()["variables"]["setpoint"] > 225          # repeated while held
     T.emulator_set_variable("temperature", 199)
     assert T.emulator_state()["variables"]["temperature"] == 199
+
+
+def test_emulator_starts_on_a_design_page_after_deleting_page_zero(tmp_path, monkeypatch):
+    monkeypatch.setattr(T.SESSION, "folder", None)
+    monkeypatch.setattr(T, "_EMU", {})
+    T.create_project(str(tmp_path / "p"), width=480, height=272)
+    project = T.SESSION.load()
+    project.pages = [Page(id=2), Page(id=1)]  # With no display controls, the compiler emits a dummy page 0.
+    T.SESSION.save(project)
+
+    shot = T.emulator_start()
+    assert shot.png.startswith(b"\x89PNG")
+    assert T.emulator_state()["page"] == 1
+    T.emulator_start(page=2)
+    assert T.emulator_state()["page"] == 2

@@ -5,6 +5,7 @@
     "backendHint": "Check that the Python environment exists (repo .venv) or set OPENDGUS_PYTHON to a Python with opendgus installed."
   },
   "common": {
+    "saveRequired": "Save the project successfully before continuing.",
     "back": "Back",
     "next": "Next",
     "browse": "Browse…",
@@ -483,6 +484,7 @@
   "run": {
     "starting": "Building and starting the emulator…",
     "failed": "The emulator could not start",
+    "timeout": "The emulator did not respond in time. Try restarting it.",
     "retry": "Try again",
     "restart": "Restart",
     "exit": "Exit",

@@ -88,9 +88,12 @@ export function InsertPanel() {
 
   const widgetGroups = useMemo(() => {
     const g: Record<string, typeof catalog.widgets> = {};
-    for (const w of catalog.widgets) if (match(w.type, w.title, w.description, w.category)) (g[w.category] ||= []).push(w);
+    for (const w of catalog.widgets) {
+      const title = t(`widgets.${w.type}.title`, { defaultValue: w.title });
+      if (match(w.type, w.title, title, w.description, w.category)) (g[w.category] ||= []).push(w);
+    }
     return g;
-  }, [catalog.widgets, ql]);
+  }, [catalog.widgets, ql, t]);
 
   const dgusGroups = useMemo(() => {
     const g: Record<string, typeof catalog.dgus_controls> = {};

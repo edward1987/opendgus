@@ -1,6 +1,6 @@
 // Run mode: the built project in the headless display emulator. Clicks become touches (long presses use
 // hold_ms), the side table shows the variables and lets you write them as the MCU would.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Change, fitSize, holdMs, parseCaption, parseTapScript, parseVarValue, toDevice } from "../lib/emulator";
 import type { Project } from "../lib/types";
@@ -25,6 +25,15 @@ const fmt = (v: unknown) => (v === undefined ? "?" : typeof v === "object" ? JSO
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// The backend has one emulator. Keep commands in order even when exiting and re-entering Run.
+let emulatorQueue: Promise<unknown> = Promise.resolve();
+
+function enqueue<T>(fn: () => Promise<T>): Promise<T> {
+  const result = emulatorQueue.then(fn);
+  emulatorQueue = result.catch(() => undefined);
+  return result;
+}
+
 export function RunView() {
   const { t } = useTranslation();
   const api = useStore((s) => s.api)!;
@@ -45,14 +54,13 @@ export function RunView() {
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
   // idle simulation in real time: auto-dim (the display) and the screensaver (what the controller does)
   const lastTouch = useRef(performance.now());
   const saverFrom = useRef<number | null>(null);
   const [idleS, setIdleS] = useState(0);
   const [simController, setSimController] = useState(true);
   const seq = useRef(0);
-  const alive = useRef(true);
+  const alive = useRef(false);
 
   useLayoutEffect(() => {
     const el = stageRef.current;
@@ -63,14 +71,9 @@ export function RunView() {
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => () => void (alive.current = false), []);
-
-  /** Run emulator calls one at a time (taps must not overtake each other). */
-  const enqueue = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
-    const p = queue.current.then(fn, fn);
-    queue.current = p.catch(() => undefined);
-    return p;
-  }, []);
+  const runTool = <T,>(name: string, args?: Record<string, unknown>, timeout = 15000) =>
+    api.tool<T>(name, args, AbortSignal.timeout(timeout));
+  const runError = (e: unknown) => e instanceof DOMException && e.name === "TimeoutError" ? t("run.timeout") : errText(e);
 
   const addLog = (text: string, caption?: string, setName?: string, isError = false) => {
     const info = parseCaption(caption, setName);
@@ -79,7 +82,7 @@ export function RunView() {
   };
 
   const refreshState = async () => {
-    const st = await api.tool<{ page: number; variables: Record<string, unknown> }>("emulator_state");
+    const st = await runTool<{ page: number; variables: Record<string, unknown> }>("emulator_state");
     if (!alive.current) return;
     setVars(st.variables ?? {});
     if (typeof st.page === "number") setPage(st.page);
@@ -96,13 +99,14 @@ export function RunView() {
     : dimmed ? sb!.level : project.display.backlight ?? 100;
 
   const goPage = (n: number, text: string) => enqueue(async () => {
+    if (!alive.current) return;
     try {
-      const shot = await api.tool<Shot>("emulator_set_page", { page: n, scale: 1 });
+      const shot = await runTool<Shot>("emulator_set_page", { page: n, scale: 1 });
       if (!alive.current) return;
       show(shot);
       addLog(text, shot.caption);
     } catch (e) {
-      addLog(errText(e), undefined, undefined, true);
+      if (alive.current) addLog(runError(e), undefined, undefined, true);
     }
   });
 
@@ -119,18 +123,30 @@ export function RunView() {
     void goPage(ss!.page!, t("run.saverOn"));
   }, [idleS >= (ss?.timeout_s ?? Infinity), saverReady, status]);
 
-  // keep an animated screensaver moving
+  // Schedule the next frame after the current one completes so slow renders cannot build a backlog.
   useEffect(() => {
-    if (!onSaver || !ss!.frame_pages.length) return;
-    const ms = Math.max(120, ss!.frame_ms);
-    const id = setInterval(() => void enqueue(async () => {
-      try {
-        const shot = await api.tool<Shot>("emulator_wait", { ms, scale: 1 });
-        if (alive.current) show(shot);
-      } catch { /* next frame retries */ }
-    }), ms);
-    return () => clearInterval(id);
-  }, [onSaver, ss?.frame_ms]);
+    if (status !== "ready" || !onSaver || !ss?.frame_pages.length) return;
+    const ms = Math.max(120, ss.frame_ms);
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const next = () => {
+      timer = setTimeout(async () => {
+        await enqueue(async () => {
+          if (!active) return;
+          try {
+            const shot = await runTool<Shot>("emulator_wait", { ms, scale: 1 });
+            if (active) show(shot);
+          } catch { /* next frame retries */ }
+        });
+        if (active) next();
+      }, ms);
+    };
+    next();
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [api, status, onSaver, ss?.frame_ms, ss?.frame_pages.length]);
 
   /** A touch on a dimmed panel or on the screensaver only wakes it (it is not passed to the controls). */
   const wake = (): boolean => {
@@ -150,68 +166,99 @@ export function RunView() {
     return false;
   };
 
-  const start = useCallback(() => enqueue(async () => {
+  const start = () => {
     setStatus("starting");
     setError(null);
-    try {
-      await useStore.getState().flushSave();
-      const shot = await api.tool<Shot>("emulator_start", { page: 0, scale: 1 });
+    setPress(null);
+    return enqueue(async () => {
       if (!alive.current) return false;
-      show(shot);
-      setStartedWith(useStore.getState().project);
-      lastTouch.current = performance.now();
-      saverFrom.current = null;
-      setIdleS(0);
-      setLog([]);
-      addLog(t("run.started"), shot.caption);
-      await refreshState();
-      setStatus("ready");
-      return true;
-    } catch (e) {
-      if (!alive.current) return false;
-      setError(errText(e));
-      setStatus("error");
-      return false;
-    }
-  }), [api]);
+      try {
+        await useStore.getState().requireSavedProject();
+        if (!alive.current) return false;
+        const design = useStore.getState().project;
+        const shot = await runTool<Shot>("emulator_start", { scale: 1 }, 60000);
+        const frame = new Image();
+        frame.src = `data:image/png;base64,${shot.image}`;
+        await frame.decode();
+        if (!alive.current) return false;
+        setImage(frame.src);
+        setStartedWith(design);
+        lastTouch.current = performance.now();
+        saverFrom.current = null;
+        setIdleS(0);
+        setPage(null);
+        setVars({});
+        setLog([]);
+        addLog(t("run.started"), shot.caption);
+        setStatus("ready");
+      } catch (e) {
+        if (!alive.current) return false;
+        setError(runError(e));
+        setStatus("error");
+        return false;
+      }
+      try {
+        await refreshState();
+      } catch (e) {
+        if (alive.current) addLog(runError(e), undefined, undefined, true);
+      }
+      return alive.current;
+    });
+  };
 
   const tap = (x: number, y: number, hold: number) => enqueue(async () => {
+    if (!alive.current) return;
     setBusy(true);
     try {
-      const shot = await api.tool<Shot>("emulator_tap", { x, y, hold_ms: hold, scale: 1 });
+      const shot = await runTool<Shot>("emulator_tap", { x, y, hold_ms: hold, scale: 1 });
       if (!alive.current) return;
       show(shot);
       addLog(hold ? t("run.hold", { x, y, ms: hold }) : t("run.tap", { x, y }), shot.caption);
       await refreshState();
     } catch (e) {
-      addLog(errText(e), undefined, undefined, true);
+      if (alive.current) addLog(runError(e), undefined, undefined, true);
     } finally {
       if (alive.current) setBusy(false);
     }
   });
 
   const setVariable = (name: string, value: number) => enqueue(async () => {
+    if (!alive.current) return;
     try {
-      const shot = await api.tool<Shot>("emulator_set_variable", { name, value, scale: 1 });
+      const shot = await runTool<Shot>("emulator_set_variable", { name, value, scale: 1 });
       if (!alive.current) return;
       show(shot);
       addLog(t("run.set", { name, value }), shot.caption, name);
       await refreshState();
     } catch (e) {
-      addLog(errText(e), undefined, undefined, true);
+      if (alive.current) addLog(runError(e), undefined, undefined, true);
     }
   });
 
   // start on mount; smoke runs then play their tap script and take the screenshot
   useEffect(() => {
+    alive.current = true;
+    let active = true;
     void (async () => {
+      // React can clean up and replay the mount effect in development before this starts.
+      await Promise.resolve();
+      if (!active) return;
       const ok = await start();
       const script = useStore.getState().smokeRun;
-      if (script === null) return;
-      if (ok) for (const s of parseTapScript(script)) await tap(s.x, s.y, s.hold);
+      if (!ok || !active || script === null) return;
+      for (const s of parseTapScript(script)) {
+        if (!active) return;
+        await tap(s.x, s.y, s.hold);
+      }
       await wait(300);
-      requestAnimationFrame(() => requestAnimationFrame(() => useStore.getState().markRendered(true)));
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (active) useStore.getState().markRendered(true);
+      }));
     })();
+    return () => {
+      active = false;
+      alive.current = false;
+    };
   }, []);
 
   const fit = fitSize(Math.max(0, box.w - 48), Math.max(0, box.h - 96), W, H);
