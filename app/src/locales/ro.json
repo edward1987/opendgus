@@ -5,6 +5,7 @@
     "backendHint": "Verificați că mediul Python există (.venv în repo) sau setați OPENDGUS_PYTHON către un Python cu opendgus instalat."
   },
   "common": {
+    "saveRequired": "Salvați proiectul înainte de a continua.",
     "save": "Salvează",
     "back": "Înapoi",
     "next": "Înainte",
@@ -471,6 +472,7 @@
   "run": {
     "starting": "Se compilează și se pornește emulatorul…",
     "failed": "Emulatorul nu a putut porni",
+    "timeout": "Emulatorul nu a răspuns la timp. Încercați să-l reporniți.",
     "retry": "Reîncearcă",
     "restart": "Repornește",
     "exit": "Ieșire",

@@ -179,16 +179,18 @@ export const useAi = create<AiState>((set, get) => {
       if (!msg || st.chat.running || !prov) return;
       const req = JSON.stringify(chatRequest(st.settings, prov, st.keys[prov.id] ?? null, st.session, msg));
       set((s) => ({ chat: addUserMessage(s.chat, msg) }));
+      const turn = get().chat;
       // make sure the agent sees the latest local edits
-      void useStore.getState().flushSave().finally(() => {
+      void useStore.getState().requireSavedProject().then(() => {
+        if (get().chat !== turn) return;
         const sock = openSocket();
-        if (!sock) {
-          dispatch({ type: "error", message: i18n.t("ai.sendFailed", { error: "no backend" }) });
-          dispatch({ type: "done", stop_reason: "error" });
-          return;
-        }
+        if (!sock) throw new Error("no backend");
         if (sock.readyState === WebSocket.OPEN) sock.send(req);
         else pending = req;
+      }).catch((error: unknown) => {
+        if (get().chat !== turn) return;
+        dispatch({ type: "error", message: i18n.t("ai.sendFailed", { error: error instanceof Error ? error.message : String(error) }) });
+        dispatch({ type: "done", stop_reason: "error" });
       });
     },
 

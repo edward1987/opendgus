@@ -1,13 +1,14 @@
-"""ICL / font / CRC checks. Some compare against the decompiled DGUS sources, which are local-only
-(vendor/ is not redistributed), so the suite is skipped when they are missing."""
-import runpy
-from pathlib import Path
+"""ICL, font, and CRC checks with an optional comparison to local DGUS sources."""
 
 import pytest
 
-DEC = Path(__file__).resolve().parents[1] / "vendor" / "decompiled" / "DwinTerminal"
+from asset_checks import DECOMPILE, check_assets, check_vendor_assets
 
 
-@pytest.mark.skipif(not DEC.exists(), reason="needs local decompiled DGUS sources (vendor/)")
-def test_asset_checks():
-    runpy.run_path(str(Path(__file__).parent / "asset_checks.py"), run_name="__main__")
+def test_asset_checks(tmp_path):
+    check_assets(tmp_path / "sample.icl")
+
+
+@pytest.mark.skipif(not DECOMPILE.exists(), reason="needs local decompiled DGUS sources (vendor/)")
+def test_assets_against_vendor_sources():
+    check_vendor_assets(DECOMPILE)

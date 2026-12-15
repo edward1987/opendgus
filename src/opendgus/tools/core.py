@@ -571,15 +571,22 @@ def emulator_start(page: int = 0, scale: float = 0.5) -> ToolImage:
     """Build the project and start the display emulator in its power-on state (variables from their initial
     values). Returns a screenshot. Then use emulator_tap / emulator_set_variable to test behaviour."""
     from ..emulator import Device
-    p = SESSION.load()
-    r = compile_project(p, SESSION.require())
+    folder = SESSION.require()
+    p = Project.load(folder)
+    if not p.pages:
+        raise ToolError("add a page before starting the emulator")
+    try:
+        r = compile_project(p, folder)
+    except OSError as e:
+        raise ToolError(f"could not write the emulator build: {e}") from e
     if not r.ok:
-        raise ToolError(f"build failed: {[str(i) for i in r.issues]}")
+        raise ToolError("build failed:\n" + "\n".join(str(i) for i in r.issues))
     dev = Device.from_folder(r.out_dir)
-    if page:
-        dev.set_page(page)
-    _EMU.update(dev=dev, folder=SESSION.folder)
-    return _emu_shot(dev, scale, json.dumps(dev.state(), default=str)[:1500])
+    page_ids = {pg.id for pg in p.pages}
+    dev.set_page(page or (0 if 0 in page_ids else min(page_ids)))
+    shot = _emu_shot(dev, scale, json.dumps(dev.state(), default=str)[:1500])
+    _EMU.update(dev=dev, folder=folder)
+    return shot
 
 
 def _emu_vars(dev) -> dict:

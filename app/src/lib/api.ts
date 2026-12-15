@@ -124,7 +124,10 @@ export class Api {
       ...init,
       headers: { "X-OpenDGUS-Token": this.token, "Content-Type": "application/json", ...(init.headers || {}) },
     });
-    const body = await r.json().catch(() => ({}));
+    const body = await r.json().catch((e) => {
+      if (init.signal?.aborted) throw e;
+      return {};
+    });
     if (!r.ok || body?.ok === false) throw new ApiError(body?.error ?? body?.detail ?? `${r.status} ${r.statusText}`);
     return body as T;
   }
@@ -133,8 +136,8 @@ export class Api {
     return this.req<{ ok: boolean; version: string; project: string | null }>("/api/health");
   }
 
-  async tool<T = any>(name: string, args: Record<string, unknown> = {}): Promise<T> {
-    const r = await this.req<{ ok: boolean; result: T }>(`/api/tools/${name}`, { method: "POST", body: JSON.stringify(args) });
+  async tool<T = any>(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+    const r = await this.req<{ ok: boolean; result: T }>(`/api/tools/${name}`, { method: "POST", body: JSON.stringify(args), signal });
     return r.result;
   }
 
@@ -147,8 +150,8 @@ export class Api {
     return this.req<{ folder: string; project: Project }>("/api/project");
   }
 
-  putProject(project: Project) {
-    return this.req<{ ok: boolean; project: Project }>("/api/project", { method: "PUT", body: JSON.stringify(project) });
+  putProject(project: Project, signal?: AbortSignal) {
+    return this.req<{ ok: boolean; project: Project }>("/api/project", { method: "PUT", body: JSON.stringify(project), signal });
   }
 
   catalog() {

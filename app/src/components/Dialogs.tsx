@@ -53,7 +53,7 @@ export function ValidateDialog({ onClose }: { onClose: () => void }) {
   const pick = usePick(onClose);
   useEffect(() => {
     const s = useStore.getState();
-    void s.flushSave().then(() => s.api!.tool("validate")).then(setRes).catch((e) => setErr(errText(e)));
+    void s.requireSavedProject().then(() => s.api!.tool("validate")).then(setRes).catch((e) => setErr(errText(e)));
   }, []);
   return (
     <Modal title={t("validate.title")} onClose={onClose} width={620}
@@ -92,7 +92,7 @@ export function BuildDialog({ onClose }: { onClose: () => void }) {
   const pick = usePick(onClose);
   useEffect(() => {
     const s = useStore.getState();
-    void s.flushSave()
+    void s.requireSavedProject()
       .then(() => s.api!.tool<BuildResult>("build"))
       .then((r) => { setRes(r); s.setVpMap(r.variables); })
       .catch((e) => setErr(errText(e)));
@@ -213,7 +213,7 @@ export function DeviceDialog({ onClose }: { onClose: () => void }) {
       api.uploadProgress().then((pr) => { if (!["idle", "done", "error"].includes(pr.phase)) setProgress(pr); }).catch(() => undefined);
     }, 500);
     try {
-      await useStore.getState().flushSave();
+      await useStore.getState().requireSavedProject();
       setResult(await api.tool("device_upload", { port, baud, confirm: true }));
       setConfirm(false);
     } catch (e) { setErr(errText(e)); }

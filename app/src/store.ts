@@ -65,7 +65,8 @@ interface State {
   setRightTab(t: RightTab): void;
   setDialog(d: DialogName): void;
   toast(text: string, kind?: Toast["kind"]): void;
-  flushSave(): Promise<void>;
+  flushSave(): Promise<boolean>;
+  requireSavedProject(): Promise<void>;
   refreshPreview(immediate?: boolean): void;
   setZoom(z: number | null): void;
   setViewCenter(c: { x: number; y: number }): void;
@@ -75,8 +76,7 @@ interface State {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
-let saving: Promise<void> | null = null;
-let saveAgain = false;
+let saving: Promise<boolean> | null = null;
 let savedJson: string | null = null; // last JSON the server confirmed (to recognise our own writes)
 let previewTimer: ReturnType<typeof setTimeout> | undefined;
 let previewSeq = 0;
@@ -97,6 +97,19 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 export const useStore = create<State>((set, get) => {
   const keepSelection = (p: Project, ids: string[]) => ids.filter((id) => findItem(p, id));
 
+  const scheduleSave = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => void get().flushSave(), 150);
+  };
+
+  const clearPreview = () => {
+    clearTimeout(previewTimer);
+    previewSeq++;
+    const preview = get().preview;
+    if (preview) URL.revokeObjectURL(preview.url);
+    set({ preview: null, previewLoading: false });
+  };
+
   const adopt = (folder: string, project: Project) => {
     savedJson = JSON.stringify(project);
     const pageId = project.pages.some((p) => p.id === get().pageId) ? get().pageId : project.pages[0]?.id ?? 0;
@@ -104,10 +117,11 @@ export const useStore = create<State>((set, get) => {
   };
 
   const onRemoteChange = async () => {
-    const { api, project } = get();
-    if (!api || !project) return;
+    const { api, folder } = get();
+    if (!api || !folder) return;
     try {
       const r = await api.getProject();
+      if (get().folder !== folder || r.folder !== folder) return;
       const json = JSON.stringify(r.project);
       if (json === savedJson) return; // our own write
       if (get().saveState !== "saved") {
@@ -131,9 +145,10 @@ export const useStore = create<State>((set, get) => {
   const startEditor = async (folder: string, project: Project) => {
     const { api } = get();
     unwatch?.();
-    unwatch = api!.watch(() => void onRemoteChange(), (m) => set({ live: m }));
+    clearPreview();
     set({ history: createHistory(), selection: [], pageId: project.pages[0]?.id ?? 0, zoom: null, vpMap: null, rightTab: "props", rendered: false, mode: "edit" });
     adopt(folder, project);
+    unwatch = api!.watch(() => void onRemoteChange(), (m) => set({ live: m }));
     void bridge.recentAdd(folder, project.name);
     get().refreshPreview(true);
   };
@@ -199,7 +214,7 @@ export const useStore = create<State>((set, get) => {
     async openProject(folder) {
       const { api } = get();
       if (!api) return;
-      await get().flushSave();
+      await get().requireSavedProject();
       await api.tool("open_project", { folder });
       const r = await api.getProject();
       await startEditor(r.folder, r.project);
@@ -208,7 +223,7 @@ export const useStore = create<State>((set, get) => {
     async createProject(args, displayPatch) {
       const { api } = get();
       if (!api) return;
-      await get().flushSave();
+      await get().requireSavedProject();
       await api.tool("create_project", args);
       let r = await api.getProject();
       if (displayPatch) {
@@ -220,12 +235,11 @@ export const useStore = create<State>((set, get) => {
     },
 
     async closeProject() {
-      await get().flushSave();
+      if (!(await get().flushSave())) return;
       unwatch?.();
       unwatch = null;
-      const pv = get().preview;
-      if (pv) URL.revokeObjectURL(pv.url);
-      set({ project: null, folder: null, preview: null, selection: [], history: createHistory() });
+      clearPreview();
+      set({ project: null, folder: null, selection: [], history: createHistory(), live: "off", dialog: null });
     },
 
     commit(next, coalesce = null) {
@@ -237,14 +251,13 @@ export const useStore = create<State>((set, get) => {
         selection: keepSelection(next, s.selection),
         saveState: s.saveState === "saving" ? "saving" : "pending",
       }));
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => void get().flushSave(), 150);
+      scheduleSave();
     },
 
     async applyTool<T>(name: string, args: Record<string, unknown> = {}) {
       const { api } = get();
       if (!api) throw new Error("backend not available");
-      await get().flushSave();
+      await get().requireSavedProject();
       const before = get().project;
       const out = await api.tool<T>(name, args);
       const r = await api.getProject();
@@ -261,8 +274,7 @@ export const useStore = create<State>((set, get) => {
       const r = hUndo(history, project);
       if (!r) return;
       set((s) => ({ history: r[0], project: r[1], selection: keepSelection(r[1], s.selection), saveState: "pending" }));
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => void get().flushSave(), 150);
+      scheduleSave();
     },
 
     redo() {
@@ -271,62 +283,70 @@ export const useStore = create<State>((set, get) => {
       const r = hRedo(history, project);
       if (!r) return;
       set((s) => ({ history: r[0], project: r[1], selection: keepSelection(r[1], s.selection), saveState: "pending" }));
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => void get().flushSave(), 150);
+      scheduleSave();
     },
 
     async flushSave() {
       clearTimeout(saveTimer);
-      if (saving) {
-        saveAgain = true;
-        return saving;
-      }
-      const { api, project, saveState } = get();
-      if (!api || !project || saveState === "saved") return;
-      set({ saveState: "saving" });
-      saving = (async () => {
-        try {
-          const r = await api.putProject(project);
-          savedJson = JSON.stringify(r.project);
-          // Adopt the server's normalised copy only if nothing changed meanwhile.
-          if (get().project === project) set({ project: r.project, saveState: saveAgain ? "pending" : "saved" });
-          else set({ saveState: "pending" });
-          get().refreshPreview();
-        } catch (e) {
-          set({ saveState: "error" });
-          get().toast(i18n.t("toast.saveFailed", { error: errText(e) }), "error");
+      if (saving) return saving;
+      // Every caller waits through any follow-up writes, including edits made during a PUT.
+      saving = Promise.resolve().then(async () => {
+        for (;;) {
+          const { api, project, saveState } = get();
+          if (!project || saveState === "saved") return true;
+          if (!api) return false;
+          set({ saveState: "saving" });
+          try {
+            const r = await api.putProject(project, AbortSignal.timeout(30000));
+            savedJson = JSON.stringify(r.project);
+            if (get().project === project) {
+              set({ project: r.project, saveState: "saved" });
+              if (get().saveState === "saved") {
+                get().refreshPreview();
+                return true;
+              }
+            }
+          } catch (e) {
+            set({ saveState: "error" });
+            get().toast(i18n.t("toast.saveFailed", { error: errText(e) }), "error");
+            return false;
+          }
         }
-      })();
-      try {
-        await saving;
-      } finally {
+      }).finally(() => {
         saving = null;
-        if (saveAgain || get().saveState === "pending") {
-          saveAgain = false;
-          await get().flushSave();
-        }
-      }
+      });
+      return saving;
+    },
+
+    async requireSavedProject() {
+      if (!(await get().flushSave())) throw new Error(i18n.t("common.saveRequired"));
     },
 
     refreshPreview(immediate = false) {
       clearTimeout(previewTimer);
+      const seq = ++previewSeq;
+      const { api, pageId, project } = get();
+      if (!api || !project?.pages.some((p) => p.id === pageId)) {
+        set({ previewLoading: false });
+        return;
+      }
       const run = async () => {
-        const { api, pageId, project } = get();
-        if (!api || !project || !project.pages.some((p) => p.id === pageId)) return;
-        const seq = ++previewSeq;
         set({ previewLoading: true });
+        let pendingUrl: string | undefined;
         try {
           const { url, issues } = await api.preview(pageId);
+          pendingUrl = url;
+          if (seq !== previewSeq) return;
           const img = await loadImage(url);
-          if (seq !== previewSeq) {
-            URL.revokeObjectURL(url);
-            return;
-          }
+          if (seq !== previewSeq) return;
           const old = get().preview;
           set({ preview: { pageId, url, img, issues }, previewLoading: false });
+          pendingUrl = undefined;
           if (old) setTimeout(() => URL.revokeObjectURL(old.url), 1000);
-        } catch (e) {
+        } catch {
           if (seq === previewSeq) set({ previewLoading: false });
+        } finally {
+          if (pendingUrl) URL.revokeObjectURL(pendingUrl);
         }
       };
       if (immediate) void run();
